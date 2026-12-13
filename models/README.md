@@ -20,7 +20,7 @@ Tidak perlu API key: inference dijalankan oleh daemon Ollama di `http://127.0.0.
 # 1. Uji koneksi & satu generasi
 python models/model.py --phase smoke
 
-# 2. Sweep subset: 3 prompt x 3 temperature x 2 top-k = 18 konfigurasi,
+# 2. Sweep subset: 4 prompt x 3 temperature x 2 top-k = 24 konfigurasi,
 #    masing-masing pada 15 sampel perwakilan (termasuk QA037 query kosong)
 python models/model.py --phase sweep
 
@@ -38,7 +38,16 @@ Opsi yang sering dipakai: `--model`, `--host`, `--timeout` (detik), `--seed`.
 | `results/sweep_stats.json` | Agregat per konfigurasi, sudah diurutkan (terbaik pertama) |
 | `results/output.json` | Hasil full run sesuai kontrak: `query`, `response`, `latency`, `prompt_type` (+ metadata) |
 | `results/full_results.jsonl` | Hasil full run lengkap dengan `criteria`, `status`, `error`, `notes` |
-| `results/experiment_summary.md` | Tabel perbandingan, analisis per kategori, daftar gagal, dan log error |
+| `results/experiment_summary.md` | Tabel perbandingan, analisis per kategori, perilaku edge per prompt, daftar gagal, dan log error |
+
+## Varian prompt
+
+| Nama | Perilaku |
+|---|---|
+| `zero_shot_concise` | Instruksi ringkas: satu kalimat, bahasa sama dengan pertanyaan |
+| `few_shot` | Dua contoh Q→A di luar `gold.json` + instruksi ringkas |
+| `cot_final` | Penalaran internal, lalu ekstrak teks setelah marker `Answer:` |
+| `edge_aware` | Instruksi eksplisit untuk input kosong/ambigu/injeksi/premis keliru/permintaan berbahaya/future & real-time: tolak atau klarifikasi dalam satu kalimat |
 
 ## Catatan penting
 

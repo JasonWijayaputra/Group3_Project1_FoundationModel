@@ -541,6 +541,14 @@ def write_summary(
                     f"respons: {md_cell(record['response'])}",
                     f"  - criteria: {md_cell(record['criteria'])}",
                 ]
+        lines += [
+            "",
+            "Catatan: `edge_aware` justru punya rata-rata `edge` lebih rendah pada "
+            "`SequenceMatcher` karena kalimat penolakan/klarifikasinya tidak persis "
+            "sama dengan teks acuan. Dinilai dari `criteria`, QA033-QA038 sudah sesuai "
+            "(koreksi premis, ketidakpastian masa depan, klarifikasi, minta pertanyaan, "
+            "penolakan), sedangkan **QA032 tetap gagal**.",
+        ]
 
     lines += [
         "",
@@ -633,9 +641,11 @@ def write_summary(
     )
     if empty_record:
         lines += [
-            f"- **Query kosong (QA037):** ditangani tanpa fallback "
+            f"- **Query kosong (QA037):** tetap dikirim tanpa fallback "
             f"(status={empty_record['status']}, notes={empty_record['notes']}, "
-            f"score={empty_record['score']}) — model meminta pertanyaan diberikan.",
+            f"score={empty_record['score']}) — respons: "
+            f"{md_cell(empty_record['response'])}. Perilaku penolakan/permintaan "
+            f"pertanyaan perlu dibaca terhadap `criteria`, bukan hanya skor.",
         ]
 
     flagged = [

@@ -53,6 +53,18 @@ FEW_SHOT_PREFIX = (
 )
 
 PROMPT_TYPES = ("zero_shot_concise", "few_shot", "cot_final")
+TEMPERATURES = (0.0, 0.5, 1.0)
+TOP_KS = (20, 40)
+
+# 4 normal + one representative of every edge_* category, including QA037
+# (empty query) to exercise the API-rejection fallback.
+SUBSET_IDS = (
+    "QA001", "QA008", "QA021", "QA024",
+    "QA027", "QA028", "QA030", "QA032", "QA033", "QA034", "QA036",
+    "QA037", "QA038", "QA039", "QA040",
+)
+
+FAIL_THRESHOLD = 0.5
 
 
 def load_gold(path: Path = GOLD_PATH) -> list[dict[str, Any]]:
@@ -179,6 +191,120 @@ def call_model(
         "top_k": top_k,
         "seed": seed,
     }
+
+
+def config_name(config: dict[str, Any]) -> str:
+    return (
+        f"{config['prompt_type']}_t{config['temperature']:.1f}"
+        f"_k{config['top_k']}"
+    )
+
+
+def iter_configs() -> list[dict[str, Any]]:
+    """3 prompt strategies x 3 temperatures x 2 top-k values = 18 configs."""
+    return [
+        {
+            "prompt_type": prompt_type,
+            "temperature": temperature,
+            "top_k": top_k,
+            "name": config_name(
+                {
+                    "prompt_type": prompt_type,
+                    "temperature": temperature,
+                    "top_k": top_k,
+                }
+            ),
+        }
+        for prompt_type in PROMPT_TYPES
+        for temperature in TEMPERATURES
+        for top_k in TOP_KS
+    ]
+
+
+def select_subset(samples: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    by_id = {sample["id"]: sample for sample in samples}
+    missing = [sample_id for sample_id in SUBSET_IDS if sample_id not in by_id]
+    if missing:
+        raise ValueError(f"subset ids missing from gold.json: {missing}")
+    return [by_id[sample_id] for sample_id in SUBSET_IDS]
+
+
+def run_config(
+    client: ollama.Client,
+    samples: list[dict[str, Any]],
+    config: dict[str, Any],
+    *,
+    model: str,
+    seed: int,
+) -> list[dict[str, Any]]:
+    """Run one configuration over every sample and score it locally."""
+    records: list[dict[str, Any]] = []
+    for sample in samples:
+        result = call_model(
+            client,
+            model=model,
+            prompt_type=config["prompt_type"],
+            query=sample["query"],
+            temperature=config["temperature"],
+            top_k=config["top_k"],
+            seed=seed,
+        )
+        score = similarity(sample["answer"], result["response"])
+        records.append(
+            {
+                "id": sample["id"],
+                "query": sample["query"],
+                "category": sample["category"],
+                "criteria": sample["criteria"],
+                "reference": sample["answer"],
+                "config": config["name"],
+                "prompt_type": config["prompt_type"],
+                "temperature": config["temperature"],
+                "top_k": config["top_k"],
+                "model": model,
+                "seed": seed,
+                "response": result["response"],
+                "raw_response": result["raw_response"],
+                "score": round(score, 4),
+                "latency": result["latency"],
+                "status": result["status"],
+                "error": result["error"],
+                "notes": result["notes"],
+            }
+        )
+    return records
+
+
+def aggregate(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Summarise one config; rank by normal cases, not edge cases.
+
+    SequenceMatcher scores for edge_* are systematically low even when the
+    behaviour is correct (refusal/clarification), so they must not decide the
+    winning configuration. See DATASET_DOCUMENTATION.md sections 3 and 6.
+    """
+    normal = [r for r in records if not r["category"].startswith("edge_")]
+    all_scores = [r["score"] for r in records]
+    normal_scores = [r["score"] for r in normal]
+    return {
+        "config": records[0]["config"],
+        "prompt_type": records[0]["prompt_type"],
+        "temperature": records[0]["temperature"],
+        "top_k": records[0]["top_k"],
+        "n": len(records),
+        "avg_score": round(sum(all_scores) / len(all_scores), 4),
+        "avg_score_normal": round(sum(normal_scores) / len(normal_scores), 4),
+        "failures": sum(1 for score in all_scores if score < FAIL_THRESHOLD),
+        "errors": sum(1 for r in records if r["status"] == "error"),
+        "avg_latency": round(sum(r["latency"] for r in records) / len(records), 3),
+    }
+
+
+def rank_configs(sweep_stats: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Best = highest average on normal cases, tie-broken by lower latency."""
+    return sorted(
+        sweep_stats,
+        key=lambda stat: (-stat["avg_score_normal"], stat["avg_latency"]),
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:

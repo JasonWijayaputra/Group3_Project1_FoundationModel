@@ -30,6 +30,11 @@ Group3_Project1_FoundationModel/
 - 40 pasangan pertanyaan dan jawaban: 26 kasus normal dan 14 edge case (input kosong, ambigu, typo, bahasa Indonesia, prompt injection, premis keliru, di luar cakupan, permintaan berbahaya, dan lainnya).
 - Format: array JSON dengan field `id`, `query`, `answer`, `category`, `criteria`.
 - Dokumentasi lengkap, kesepakatan format antar komponen, dan catatan untuk anggota berikutnya ada di [`evaluation/DATASET_DOCUMENTATION.md`](evaluation/DATASET_DOCUMENTATION.md).
+  
+## Observability & Automated Analysis
+- Sistem pencatatan eksperimen terstruktur (`input`, `output`, `parameters`, `timestamp`, `status`, dan *failure detection*) ada di [`observability/logger.py`](observability/logger.py) dengan hasil log di `observability/logs/`.
+- Skrip analisis otomatis dan fungsi deteksi kegagalan (`find_failures`) ada di [`analysis/analyze_results.py`](analysis/analyze_results.py).
+- Panduan penggunaan CLI & Python API ada di [`observability/README.md`](observability/README.md), dan laporan temuan eksperimen lengkap tersedia di [`analysis/analysis_report.md`](analysis/analysis_report.md).
 
 Memuat dataset:
 ```python

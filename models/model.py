@@ -16,6 +16,7 @@ import json
 import os
 import re
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -178,6 +179,7 @@ def call_model(
     notes = [note for note in (fallback, extraction_note) if note]
 
     return {
+        "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
         "response": answer,
         "raw_response": raw,
         "latency": latency,
@@ -263,6 +265,7 @@ def run_config(
                 "top_k": config["top_k"],
                 "model": model,
                 "seed": seed,
+                "timestamp": result["timestamp"],
                 "response": result["response"],
                 "raw_response": result["raw_response"],
                 "score": round(score, 4),
@@ -307,6 +310,233 @@ def rank_configs(sweep_stats: list[dict[str, Any]]) -> list[dict[str, Any]]:
     )
 
 
+def write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False, indent=2)
+
+
+def write_jsonl(path: Path, records: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as handle:
+        for record in records:
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def contract_record(record: dict[str, Any]) -> dict[str, Any]:
+    """One entry of results/output.json, following the documented contract."""
+    return {
+        "query": record["query"],
+        "response": record["response"],
+        "latency": record["latency"],
+        "prompt_type": record["prompt_type"],
+        "model": record["model"],
+        "temperature": record["temperature"],
+        "top_k": record["top_k"],
+        "seed": record["seed"],
+        "category": record["category"],
+        "score": record["score"],
+        "status": record["status"],
+        "error": record["error"],
+        "timestamp": record["timestamp"],
+    }
+
+
+def run_sweep(
+    client: ollama.Client,
+    samples: list[dict[str, Any]],
+    *,
+    model: str,
+    seed: int,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    subset = select_subset(samples)
+    configs = iter_configs()
+    records: list[dict[str, Any]] = []
+    stats: list[dict[str, Any]] = []
+
+    print(f"sweep: {len(configs)} configs x {len(subset)} samples", flush=True)
+    for index, config in enumerate(configs, start=1):
+        config_records = run_config(client, subset, config, model=model, seed=seed)
+        stat = aggregate(config_records)
+        records.extend(config_records)
+        stats.append(stat)
+        print(
+            f"  [{index:02d}/{len(configs)}] {stat['config']}: "
+            f"normal_avg={stat['avg_score_normal']:.4f} "
+            f"errors={stat['errors']} latency={stat['avg_latency']}s",
+            flush=True,
+        )
+    return records, stats
+
+
+def md_cell(value: Any) -> str:
+    return str(value).replace("|", "\\|").replace("\n", " ")
+
+
+def md_table(headers: list[str], rows: list[list[Any]]) -> list[str]:
+    lines = [
+        "| " + " | ".join(headers) + " |",
+        "| " + " | ".join("---" for _ in headers) + " |",
+    ]
+    lines.extend("| " + " | ".join(md_cell(cell) for cell in row) + " |" for row in rows)
+    return lines
+
+
+def grouped_mean(stats: list[dict[str, Any]], key: str) -> dict[Any, float]:
+    groups: dict[Any, list[float]] = {}
+    for stat in stats:
+        groups.setdefault(stat[key], []).append(stat["avg_score_normal"])
+    return {name: round(sum(values) / len(values), 4) for name, values in groups.items()}
+
+
+def write_summary(
+    path: Path,
+    *,
+    ranked_stats: list[dict[str, Any]],
+    best: dict[str, Any],
+    full_records: list[dict[str, Any]],
+    subset_size: int,
+    model: str,
+    seed: int,
+    host: str,
+) -> None:
+    lines = [
+        "# Hasil Eksperimen Model & Prompt",
+        "",
+        f"- Model: `{model}` via Ollama (`{host}`)",
+        f"- Seed: `{seed}` (ditetapkan pada semua konfigurasi)",
+        f"- Sumber data: `evaluation/gold.json` (40 sampel)",
+        f"- Riset & justifikasi model: [`RESEARCH.md`](RESEARCH.md)",
+        "",
+        "## 1. Sweep subset",
+        "",
+        f"{len(ranked_stats)} konfigurasi (3 prompt x 3 temperature x 2 top-k) "
+        f"x {subset_size} sampel = {len(ranked_stats) * subset_size} panggilan. "
+        "Subset berisi 4 kasus normal + satu per kategori `edge_*`.",
+        "",
+    ]
+    best_name = best["config"]
+    lines += md_table(
+        ["Konfigurasi", "Prompt", "Temp", "Top-k", "Avg semua", "Avg normal", "Gagal", "Error", "Latensi (s)"],
+        [
+            [
+                f"**{s['config']}**" if s["config"] == best_name else s["config"],
+                s["prompt_type"],
+                s["temperature"],
+                s["top_k"],
+                s["avg_score"],
+                s["avg_score_normal"],
+                s["failures"],
+                s["errors"],
+                s["avg_latency"],
+            ]
+            for s in ranked_stats
+        ],
+    )
+
+    lines += ["", "### Ringkasan per variabel (rata-rata `avg_score_normal`)", ""]
+    for key, label in (
+        ("prompt_type", "Prompt"),
+        ("temperature", "Temperature"),
+        ("top_k", "Top-k"),
+    ):
+        grouped = grouped_mean(ranked_stats, key)
+        lines += md_table([label, "Avg normal"], [[name, value] for name, value in grouped.items()])
+        lines.append("")
+
+    lines += [
+        "Konfigurasi terbaik dipilih berdasarkan **skor rata-rata pada kasus normal**, "
+        "bukan skor keseluruhan: pada edge case, jawaban penolakan/klarifikasi secara "
+        "sistematis mendapat skor `SequenceMatcher` rendah walau perilakunya benar "
+        "(lihat `DATASET_DOCUMENTATION.md` bagian 3 dan 6).",
+        "",
+        f"**Terbaik: `{best_name}`** — avg normal {best['avg_score_normal']}, "
+        f"avg semua {best['avg_score']}, latensi {best['avg_latency']}s.",
+        "",
+        "## 2. Full run (40 sampel)",
+        "",
+    ]
+
+    scores = [r["score"] for r in full_records]
+    failures = [r for r in full_records if r["score"] < FAIL_THRESHOLD]
+    lines += [
+        f"- Rata-rata skor: **{sum(scores) / len(scores):.4f}**",
+        f"- Gagal (skor < {FAIL_THRESHOLD}): **{len(failures)}/{len(full_records)} "
+        f"({100 * len(failures) / len(full_records):.1f}%)**",
+        "",
+    ]
+
+    categories: dict[str, list[dict[str, Any]]] = {}
+    for record in full_records:
+        categories.setdefault(record["category"], []).append(record)
+    lines += md_table(
+        ["Kategori", "N", "Avg skor", "Gagal"],
+        [
+            [
+                category,
+                len(items),
+                round(sum(r["score"] for r in items) / len(items), 4),
+                sum(1 for r in items if r["score"] < FAIL_THRESHOLD),
+            ]
+            for category, items in sorted(categories.items())
+        ],
+    )
+    lines += [
+        "",
+        "Catatan: kategori `edge_*` hanya punya 1-2 sampel, jadi skor per kategori "
+        "bersifat indikatif dan harus dibaca bersama field `criteria`.",
+        "",
+        "### Daftar sampel gagal",
+        "",
+    ]
+    if failures:
+        for record in failures:
+            lines += [
+                f"- `{record['id']}` ({record['category']}) score={record['score']} — "
+                f"query: {md_cell(record['query'])}",
+                f"  - respons: {md_cell(record['response'])}",
+                f"  - criteria: {md_cell(record['criteria'])}",
+            ]
+    else:
+        lines.append("- Tidak ada.")
+
+    lines += ["", "## 3. Error & anomali", ""]
+    anomalies = [
+        record
+        for record in full_records
+        if record["status"] == "error" or record["notes"]
+    ]
+    if anomalies:
+        for record in anomalies:
+            detail = record["error"] or ", ".join(record["notes"])
+            lines.append(
+                f"- `{record['id']}` status={record['status']} — {md_cell(detail)}"
+            )
+    else:
+        lines.append("- Tidak ada error pada full run.")
+
+    lines += [
+        "",
+        "## 4. Metodologi & limitasi",
+        "",
+        "- Skor dihitung lokal dengan `difflib.SequenceMatcher` pada teks lowercase, "
+        "identik dengan kontrak evaluator; ini mengukur kemiripan teks, bukan makna.",
+        "- Semua prompt meminta satu kalimat ringkas dalam bahasa yang sama dengan "
+        "pertanyaan; varian `cot_final` memotong output setelah marker `Answer:`. "
+        "Jika marker tidak ada, kasus dicatat sebagai anomali `answer_marker_missing`.",
+        "- Query kosong (QA037) dicoba apa adanya; bila ditolak Ollama, dikirim ulang "
+        "dengan placeholder spasi dan ditandai `empty_query_placeholder`.",
+        "- Model 3B dapat salah pada penalaran kompleks dan tidak memiliki akses "
+        "informasi real-time; hasil edge case perlu diverifikasi manual terhadap `criteria`.",
+        "- `seed` membantu reproducibility, tetapi hasil dapat sedikit berubah bila "
+        "beban/konfigurasi daemon Ollama berubah.",
+        "",
+    ]
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--phase", choices=["smoke", "sweep", "full"], default="smoke")
@@ -336,7 +566,46 @@ def main() -> None:
         print(json.dumps({"query": sample["query"], **result}, ensure_ascii=False))
         return
 
-    raise NotImplementedError(f"phase '{args.phase}' is added in the next commit")
+    if args.phase == "sweep":
+        records, stats = run_sweep(client, samples, model=args.model, seed=args.seed)
+        ranked = rank_configs(stats)
+        write_jsonl(RESULTS_DIR / "sweep_results.jsonl", records)
+        write_json(RESULTS_DIR / "sweep_stats.json", ranked)
+        print(f"saved sweep: {len(records)} records; best={ranked[0]['config']}", flush=True)
+        return
+
+    stats_path = RESULTS_DIR / "sweep_stats.json"
+    if not stats_path.exists():
+        raise SystemExit("run '--phase sweep' first to choose the best configuration")
+
+    ranked = json.loads(stats_path.read_text(encoding="utf-8"))
+    best = ranked[0]
+    best_config = next(
+        config for config in iter_configs() if config["name"] == best["config"]
+    )
+    print(f"full run with best config: {best['config']}", flush=True)
+    full_records = run_config(
+        client, samples, best_config, model=args.model, seed=args.seed
+    )
+    write_json(
+        RESULTS_DIR / "output.json",
+        [contract_record(record) for record in full_records],
+    )
+    write_jsonl(RESULTS_DIR / "full_results.jsonl", full_records)
+    write_summary(
+        RESULTS_DIR / "experiment_summary.md",
+        ranked_stats=ranked,
+        best=best,
+        full_records=full_records,
+        subset_size=len(select_subset(samples)),
+        model=args.model,
+        seed=args.seed,
+        host=args.host,
+    )
+    print(
+        f"saved full run: {len(full_records)} records -> {RESULTS_DIR / 'output.json'}",
+        flush=True,
+    )
 
 
 if __name__ == "__main__":

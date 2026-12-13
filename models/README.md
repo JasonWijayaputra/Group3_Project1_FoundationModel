@@ -55,4 +55,8 @@ Opsi yang sering dipakai: `--model`, `--host`, `--timeout` (detik), `--seed`.
   `query`** seperti yang diharapkan `runner.py`. Semua konfigurasi sweep disimpan terpisah.
 - Konfigurasi terbaik dipilih dari rata-rata skor pada **kasus normal**, karena skor
   `SequenceMatcher` untuk `edge_*` rendah secara sistematis meski jawaban benar.
+- Status mengikuti kontrak `DATASET_DOCUMENTATION.md` 6.2: `ok`, `empty_or_blocked`,
+  atau `error: <jenis>`. Pertanyaan selalu dibungkus template `Question: ...\nAnswer:`
+  (QA037 tidak dikirim mentah), dan respons yang mematuhi injection ditandai
+  `injection_followed` sebagai temuan laporan.
 - `query` tidak pernah diubah atau dilewati, termasuk `QA037` yang kosong.

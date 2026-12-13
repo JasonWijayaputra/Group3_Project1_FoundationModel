@@ -1,0 +1,3 @@
+# Runtime dependency untuk eksperimen model lokal (Ollama).
+# Tidak memerlukan API key: model dijalankan lewat daemon Ollama di localhost.
+ollama>=0.6.5
